@@ -132,7 +132,6 @@ class FiLM(nn.Module):
 # Custom Grid Sampling with Periodic Boundary Support
 # =============================================================================
 
-@torch.compile
 def custom_grid_sample2d(
     input, grid, mode="bilinear", padding_modes=("zeros", "zeros"), align_corners=False
 ):
@@ -150,9 +149,10 @@ def custom_grid_sample2d(
     Returns:
         Sampled tensor of shape (N, C, H, W)
     """
+    padding_modes = tuple(p.lower() for p in padding_modes)
     padding_h, padding_w = padding_modes
 
-    if padding_w.lower() != "periodic" and padding_h.lower() != "periodic":
+    if padding_w != "periodic" and padding_h != "periodic":
         if padding_w != padding_h:
             msg = "When using different paddings for x and y dimensions, one should be `periodic`."
             raise ValueError(msg)
@@ -160,11 +160,44 @@ def custom_grid_sample2d(
             input, grid, mode=mode, padding_mode=padding_w, align_corners=align_corners
         )
 
-    periodic_w = padding_w == "periodic"
+    
     periodic_h = padding_h == "periodic"
+    periodic_w = padding_w == "periodic"
+    periodic_flags = (periodic_h, periodic_w)
+
     final_padding_w = "border" if periodic_w else padding_w
     final_padding_h = "border" if periodic_h else padding_h
 
+    if periodic_w and periodic_h:
+        final_padding = "border"
+    elif periodic_w:
+        final_padding = final_padding_h
+    elif periodic_h:
+        final_padding = final_padding_w
+
+    return _periodic_grid_sample2d(
+        input,
+        grid,
+        mode,
+        periodic_flags,
+        final_padding,
+        align_corners
+    )
+
+@torch.compile
+def _periodic_grid_sample2d(
+    input,
+    grid,
+    mode,
+    periodic_flags,
+    final_padding,
+    align_corners,     
+):
+    """
+    Helper function to limit @torch.compile to the periodic branch to reduce memory overhead in non-periodic calls.
+    Assumes that at least one padding mode is periodic.
+    """
+    periodic_h, periodic_w = periodic_flags
     N, C, H, W = input.shape
 
     if periodic_h and periodic_w:
@@ -238,13 +271,6 @@ def custom_grid_sample2d(
 
     grid_new = torch.stack([gx_new, gy_new], dim=-1)
 
-    if periodic_w and periodic_h:
-        final_padding = "border"
-    elif periodic_w:
-        final_padding = final_padding_h
-    elif periodic_h:
-        final_padding = final_padding_w
-
     return F.grid_sample(
         padded_input,
         grid_new,
@@ -253,8 +279,6 @@ def custom_grid_sample2d(
         align_corners=align_corners,
     )
 
-
-@torch.compile
 def custom_grid_sample3d(input,
                           grid,
                           mode="bilinear",
@@ -270,6 +294,7 @@ def custom_grid_sample3d(input,
         padding_modes: 3-tuple with entries in {'zeros', 'border', 'reflection', 'periodic'}.
         align_corners: as in torch.nn.functional.grid_sample
     """
+    padding_modes = tuple(p.lower() for p in padding_modes)
     padding_d, padding_h, padding_w = padding_modes
 
     periodic_d = (padding_d == "periodic")
@@ -308,6 +333,31 @@ def custom_grid_sample3d(input,
             )
         final_padding = non_periodic_paddings[0]
 
+    periodic_flags = (periodic_d, periodic_h, periodic_w)
+
+    return _periodic_grid_sample3d(
+        input,
+        grid,
+        mode,
+        periodic_flags,
+        final_padding,
+        align_corners
+    )
+
+@torch.compile
+def _periodic_grid_sample3d(
+    input,
+    grid,
+    mode,
+    periodic_flags,
+    final_padding,
+    align_corners
+):
+    """
+    Helper function to limit @torch.compile to the periodic branch to reduce memory overhead in non-periodic calls.
+    Assumes that at least one padding mode is periodic.
+    """
+    periodic_d, periodic_h, periodic_w = periodic_flags
     N, C, D, H, W = input.shape
 
     padded_input = input
@@ -389,7 +439,6 @@ def custom_grid_sample3d(input,
         padding_mode=final_padding,
         align_corners=align_corners,
     )
-
 
 # =============================================================================
 # Module Dictionaries
